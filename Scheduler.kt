@@ -1,10 +1,14 @@
 package com.example.wapianifica
 
+import android.app.Activity
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.*
 import android.net.Uri
+import android.os.Bundle
 import android.os.PowerManager
+import android.view.WindowManager
 
 object Scheduler {
     private fun pi(c: Context, id: Int) = PendingIntent.getBroadcast(
@@ -35,22 +39,54 @@ class SendReceiver : BroadcastReceiver() {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         pm.newWakeLock(
             PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                PowerManager.ON_AFTER_RELEASE, "wapianifica:invio").acquire(20_000)
+                PowerManager.ON_AFTER_RELEASE, "wapianifica:invio").acquire(30_000)
 
-        val url = "https://wa.me/${m.cleanPhone()}?text=${Uri.encode(m.finalText())}"
-        val wa = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull {
-            try { ctx.packageManager.getPackageInfo(it, 0); true } catch (e: Exception) { false }
-        }
-        if (pkg != null) wa.setPackage(pkg)
-        ctx.startActivity(wa)
+        // Prima apre una schermata dell'app che toglie lo scorrimento, poi WhatsApp
+        ctx.startActivity(Intent(ctx, LaunchActivity::class.java)
+            .putExtra("id", m.id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
-        // Ripianifica se ripetuto, altrimenti disattiva
         if (m.repeat == 0) Store.update(ctx, m.copy(enabled = false))
         else {
-            val n = m.copy(time = m.nextAfterNow().let { if (it <= System.currentTimeMillis() + 1000) it + (if (m.repeat == 1) 86_400_000L else 7 * 86_400_000L) else it })
+            val step = if (m.repeat == 1) 86_400_000L else 7 * 86_400_000L
+            var t = m.nextAfterNow()
+            if (t <= System.currentTimeMillis() + 1000) t += step
+            val n = m.copy(time = t)
             Store.update(ctx, n); Scheduler.schedule(ctx, n)
         }
+    }
+}
+
+class LaunchActivity : Activity() {
+    @Suppress("DEPRECATION")
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+            WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD)
+        val m = Store.get(this, intent.getIntExtra("id", -1))
+        if (m == null) { finish(); return }
+        val kg = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (kg.isKeyguardLocked) {
+            kg.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() = openWa(m)
+                override fun onDismissError() = openWa(m)
+                override fun onDismissCancelled() = openWa(m)
+            })
+        } else openWa(m)
+    }
+
+    private fun openWa(m: Msg) {
+        val url = "https://wa.me/${m.cleanPhone()}?text=${Uri.encode(m.finalText())}"
+        val wa = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull {
+            try { packageManager.getPackageInfo(it, 0); true } catch (e: Exception) { false }
+        }
+        if (pkg != null) wa.setPackage(pkg)
+        startActivity(wa)
+        finish()
     }
 }
 
